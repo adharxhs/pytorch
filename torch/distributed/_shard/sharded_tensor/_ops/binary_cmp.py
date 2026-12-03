@@ -6,22 +6,21 @@ from torch.distributed._shard.sharded_tensor import _sharded_op_impl, ShardedTen
 
 
 def _communicate_result(result, pg):
-    # Gather results from all ranks.
-    if result:
-        result_tensor = torch.ones(
-            1, device=torch.device(torch.accelerator.current_device_index())
-        )
+    # Use CPU when it can participate without switching to a different backend.
+    devices = pg._device_types
+    cpu = torch.device("cpu")
+    cpu_backend = pg.get_backend(cpu) if cpu in devices else None
+    if cpu_backend is not None and all(
+        pg.get_backend(device) is cpu_backend for device in devices
+    ):
+        device = cpu
     else:
-        result_tensor = torch.zeros(
-            1, device=torch.device(torch.accelerator.current_device_index())
-        )
+        device = torch.device(torch.accelerator.current_device_index())
 
+    result_tensor = torch.full((1,), float(result), device=device)
     dist.all_reduce(result_tensor, group=pg)
 
-    expected_result = torch.ones(
-        1, device=torch.device(torch.accelerator.current_device_index())
-    ) * dist.get_world_size(pg)
-
+    expected_result = torch.ones(1, device=device) * dist.get_world_size(pg)
     return torch.equal(result_tensor, expected_result)
 
 

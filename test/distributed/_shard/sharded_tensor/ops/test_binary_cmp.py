@@ -5,13 +5,20 @@ import sys
 import torch
 import torch.distributed as dist
 from torch.distributed._shard import sharded_tensor
+from torch.distributed._shard.sharded_tensor._ops.binary_cmp import _communicate_result
 from torch.distributed._shard.sharding_spec import ChunkShardingSpec
 from torch.distributed.distributed_c10d import _get_default_group
 from torch.testing._internal.common_distributed import (
     requires_accelerator_dist_backend,
+    requires_gloo,
     skip_if_lt_x_gpu,
 )
-from torch.testing._internal.common_utils import run_tests, TEST_WITH_DEV_DBG_ASAN
+from torch.testing._internal.common_utils import (
+    instantiate_parametrized_tests,
+    parametrize,
+    run_tests,
+    TEST_WITH_DEV_DBG_ASAN,
+)
 from torch.testing._internal.distributed._shard.sharded_tensor import (
     ShardedTensorTestBase,
     with_comms,
@@ -29,6 +36,38 @@ if TEST_WITH_DEV_DBG_ASAN:
         file=sys.stderr,
     )
     sys.exit(0)
+
+
+@instantiate_parametrized_tests
+class TestShardedTensorBinaryOpsCPU(ShardedTensorTestBase):
+    @property
+    def world_size(self):
+        return 2
+
+    @parametrize(
+        "cmp_op", [torch.equal, torch.allclose], name_fn=lambda op: op.__name__
+    )
+    @requires_gloo()
+    @with_comms(init_rpc=False, backend="gloo")
+    def test_binary_cmp_cpu(self, cmp_op):
+        spec = ChunkShardingSpec(dim=0, placements=["rank:0/cpu"])
+        st1 = sharded_tensor.ones(spec, 4)
+        st2 = sharded_tensor.ones(spec, 4)
+
+        self.assertTrue(cmp_op(st1, st2))
+        if self.rank == 0:
+            st1.local_tensor().zero_()
+        self.assertFalse(cmp_op(st1, st2))
+
+    @requires_gloo()
+    @with_comms(init_rpc=False, backend="gloo")
+    def test_communicate_result_cpu_split_group(self):
+        pg = _get_default_group().split_group(
+            list(range(self.world_size)), device_types=[torch.device("cpu")]
+        )
+        self.assertIsNotNone(pg)
+        self.assertTrue(_communicate_result(True, pg))
+        self.assertFalse(_communicate_result(self.rank == 0, pg))
 
 
 class TestShardedTensorBinaryOps(ShardedTensorTestBase):
